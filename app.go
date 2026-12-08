@@ -22,6 +22,7 @@ const appVersion = "0.4.3"
 type App struct {
 	ctx            context.Context
 	startDir       string
+	cloneMu        sync.Mutex
 	cloneCancel    func()
 	emailCancel    func()
 	cloneDriveBCh  chan string // non-nil only while awaiting drive B in single-drive mode
@@ -108,7 +109,7 @@ func (a *App) RevealPath(path string) {
 func (a *App) GetScanDefaults() ScanOptions {
 	defaults := ScanOptions{
 		SourceDir:     a.startDir,
-		OutputDir:     a.startDir,
+		OutputDir:     filepath.Dir(a.startDir),
 		HashAlgorithm: string(defaultHashAlgorithm()),
 		ExcludeHidden: true,
 		ExcludeSystem: true,
@@ -216,6 +217,9 @@ func (a *App) StartScan(opts ScanOptions) error {
 		outputFile += ".csv"
 	}
 	outputPath := filepath.Join(opts.OutputDir, outputFile)
+	if _, err := resolveScanSource(opts.SourceDir); err != nil {
+		return err
+	}
 
 	options := scanOptions{
 		HashAlgorithm:    hashAlgorithm(opts.HashAlgorithm),
@@ -374,32 +378,25 @@ func (a *App) CheckOutputExists(opts ScanOptions) bool {
 		outputFile += ".csv"
 	}
 	outputPath := filepath.Join(opts.OutputDir, outputFile)
-	firstPart := csvOutputPathForPart(outputPath, 1)
-	_, err := os.Stat(firstPart)
-	return err == nil
+	return scanOutputExists(outputPath, opts.CreateXLSX && !opts.FoldersOnly)
 }
 
 func (a *App) ValidateScanPaths(sourceDir, outputDir string) string {
 	if sourceDir == "" || outputDir == "" {
 		return ""
 	}
-	info, err := os.Stat(sourceDir)
-	if err != nil {
-		return "Source folder does not exist."
+	if _, err := resolveScanSource(sourceDir); err != nil {
+		return err.Error()
 	}
-	if !info.IsDir() {
-		return "Source path is not a folder."
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return err.Error()
 	}
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return "Cannot create output folder: " + err.Error()
-	}
-	testFile := filepath.Join(outputDir, ".clg-write-test")
-	f, err := os.Create(testFile)
+	f, err := os.CreateTemp(outputDir, ".clg-write-test-")
 	if err != nil {
 		return "Output folder is not writable."
 	}
-	f.Close()
-	_ = os.Remove(testFile)
+	_ = f.Close()
+	_ = os.Remove(f.Name())
 	return ""
 }
 
@@ -490,37 +487,56 @@ func (a *App) startCloneScanProgressTicker(drivePhase string) func() {
 }
 
 func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
-	if opts.DriveB != "" && filepath.Clean(opts.DriveA) == filepath.Clean(opts.DriveB) {
-		return fmt.Errorf("1st Drive and 2nd Drive must be different folders")
+	outputPath := filepath.Join(opts.OutputDir, defaultOutputFilename(opts.DriveA))
+	sourceA, err := resolveScanSource(opts.DriveA)
+	if err != nil {
+		return err
+	}
+	if opts.DriveB != "" {
+		sourceB, err := resolveScanSource(opts.DriveB)
+		if err != nil {
+			return err
+		}
+		infoA, err := os.Stat(sourceA)
+		if err != nil {
+			return err
+		}
+		infoB, err := os.Stat(sourceB)
+		if err != nil {
+			return err
+		}
+		if os.SameFile(infoA, infoB) {
+			return fmt.Errorf("1st Drive and 2nd Drive must be different folders")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if !a.beginClone(cancel) {
+		cancel()
+		return fmt.Errorf("a clone comparison is already running")
 	}
 	go func() {
+		defer cancel()
+		defer a.finishClone()
 		hashAlgo := hashAlgorithm(opts.HashAlgorithm)
 		if hashAlgo == "" {
 			hashAlgo = hashAlgorithmBLAKE3
 		}
 
 		scanOpts := scanOptions{
-			HashAlgorithm: hashAlgo,
-			ExcludeHidden: true,
-			ExcludeSystem: true,
-			DeleteCSV:     false,
+			HashAlgorithm:     hashAlgo,
+			ExcludeHidden:     true,
+			ExcludeSystem:     true,
+			DeleteCSV:         false,
+			additionalOutputs: []string{cloneOutputPathForDriveB(outputPath)},
+			exactOutputs:      []string{cloneDiffCSVPath(outputPath), cloneDiffReportPath(outputPath)},
 		}
-
-		outputFile := defaultOutputFilename(opts.DriveA)
-		outputPath := filepath.Join(opts.OutputDir, outputFile)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		token := setActiveScanCancel(cancel)
-		a.cloneCancel = cancel
 
 		wailsRuntime.EventsEmit(a.ctx, "clone:progress", CloneProgressPayload{Phase: "scan-a"})
 		stopTickerA := a.startCloneScanProgressTicker("scan-a")
 		driveAResult, err := runScanWithContext(ctx, opts.DriveA, outputPath, scanOpts)
 		stopTickerA()
 		if err != nil {
-			clearActiveScanCancel(token)
 			cancel()
-			a.cloneCancel = nil
 			if isContextCanceled(err) {
 				wailsRuntime.EventsEmit(a.ctx, "clone:canceled")
 			} else {
@@ -533,23 +549,14 @@ func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
 		if driveB == "" {
 			// Single-drive mode: pause and wait for user to swap drives and provide Drive B path.
 			ch := make(chan string, 1)
-			a.cloneDriveBCh = ch
+			a.setCloneDriveBCh(ch)
 			wailsRuntime.EventsEmit(a.ctx, "clone:awaiting-drive-b", nil)
 			select {
-			case path, ok := <-ch:
-				a.cloneDriveBCh = nil
-				if !ok {
-					clearActiveScanCancel(token)
-					cancel()
-					a.cloneCancel = nil
-					wailsRuntime.EventsEmit(a.ctx, "clone:canceled")
-					return
-				}
+			case path := <-ch:
+				a.setCloneDriveBCh(nil)
 				driveB = path
 			case <-ctx.Done():
-				a.cloneDriveBCh = nil
-				clearActiveScanCancel(token)
-				a.cloneCancel = nil
+				a.setCloneDriveBCh(nil)
 				wailsRuntime.EventsEmit(a.ctx, "clone:canceled")
 				return
 			}
@@ -558,12 +565,11 @@ func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
 		wailsRuntime.EventsEmit(a.ctx, "clone:progress", CloneProgressPayload{Phase: "scan-b"})
 		stopTickerB := a.startCloneScanProgressTicker("scan-b")
 		driveBOutputPath := cloneOutputPathForDriveB(outputPath)
+		scanOpts.additionalOutputs = []string{outputPath}
 		driveBResult, err := runScanWithContext(ctx, driveB, driveBOutputPath, scanOpts)
 		stopTickerB()
-		clearActiveScanCancel(token)
 		if err != nil {
 			cancel()
-			a.cloneCancel = nil
 			if isContextCanceled(err) {
 				wailsRuntime.EventsEmit(a.ctx, "clone:canceled")
 			} else {
@@ -572,15 +578,11 @@ func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
 			return
 		}
 
-		compareCtx, compareCancel := context.WithCancel(context.Background())
-		a.cloneCancel = compareCancel
-		cancel()
-
 		diffPath := cloneDiffCSVPath(outputPath)
 		reportPath := cloneDiffReportPath(outputPath)
 
 		result, compareErr := compareScanOutputs(
-			compareCtx,
+			ctx,
 			driveAResult,
 			driveBResult,
 			diffPath,
@@ -604,8 +606,7 @@ func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
 				wailsRuntime.EventsEmit(a.ctx, "clone:diff-row", row)
 			},
 		)
-		compareCancel()
-		a.cloneCancel = nil
+		cancel()
 
 		if compareErr != nil {
 			if isContextCanceled(compareErr) {
@@ -639,24 +640,50 @@ func (a *App) StartCloneCompare(opts CloneCompareOptions) error {
 	return nil
 }
 
+func (a *App) beginClone(cancel context.CancelFunc) bool {
+	a.cloneMu.Lock()
+	defer a.cloneMu.Unlock()
+	if a.cloneCancel != nil {
+		return false
+	}
+	a.cloneCancel = cancel
+	return true
+}
+
+func (a *App) finishClone() {
+	a.cloneMu.Lock()
+	a.cloneCancel = nil
+	a.cloneDriveBCh = nil
+	a.cloneMu.Unlock()
+}
+
+func (a *App) setCloneDriveBCh(ch chan string) {
+	a.cloneMu.Lock()
+	a.cloneDriveBCh = ch
+	a.cloneMu.Unlock()
+}
+
 func (a *App) ResumeCloneWithDriveB(path string) error {
+	a.cloneMu.Lock()
+	defer a.cloneMu.Unlock()
 	ch := a.cloneDriveBCh
 	if ch == nil {
 		return fmt.Errorf("no clone compare awaiting drive B")
 	}
+	// The channel is buffered; consume the handoff once while holding the lock.
+	a.cloneDriveBCh = nil
 	ch <- path
 	return nil
 }
 
 func (a *App) CancelCloneCompare() {
-	if ch := a.cloneDriveBCh; ch != nil {
-		a.cloneDriveBCh = nil
-		close(ch)
+	a.cloneMu.Lock()
+	cancel := a.cloneCancel
+	a.cloneDriveBCh = nil
+	a.cloneMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	if a.cloneCancel != nil {
-		a.cloneCancel()
-	}
-	cancelActiveScan()
 }
 
 func isContextCanceled(err error) bool {

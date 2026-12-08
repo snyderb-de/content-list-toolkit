@@ -28,38 +28,80 @@ var pdfIDRe = regexp.MustCompile(`/ID\s*\[<[0-9a-fA-F]+><[0-9a-fA-F]+>\]`)
 
 const pdfSoftTailSize = 2048
 
-func pdfNormalizedTail(path string) ([]byte, error) {
-	f, err := os.Open(path)
+// pdfSoftMatch permits a PDF document ID change in the final 2 KiB, but
+// requires every byte before that tail to match.
+func pdfSoftMatch(ctx context.Context, pathA, pathB string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	fileA, err := os.Open(pathA)
 	if err != nil {
-		return nil, err
+		return false
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	defer fileA.Close()
+	fileB, err := os.Open(pathB)
 	if err != nil {
-		return nil, err
+		return false
 	}
-	offset := info.Size() - pdfSoftTailSize
-	if offset < 0 {
-		offset = 0
+	defer fileB.Close()
+	infoA, err := fileA.Stat()
+	if err != nil {
+		return false
 	}
-	buf := make([]byte, pdfSoftTailSize)
-	n, err := f.ReadAt(buf, offset)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+	infoB, err := fileB.Stat()
+	if err != nil || infoA.Size() != infoB.Size() {
+		return false
 	}
-	return pdfIDRe.ReplaceAll(buf[:n], []byte("/ID[<0><0>]")), nil
+
+	tailBytes := min(infoA.Size(), int64(pdfSoftTailSize))
+	prefixBytes := infoA.Size() - tailBytes
+	bufferA := make([]byte, 64<<10)
+	bufferB := make([]byte, 64<<10)
+	for prefixBytes > 0 {
+		if ctx.Err() != nil {
+			return false
+		}
+		count := int(min(prefixBytes, int64(len(bufferA))))
+		if _, err := io.ReadFull(fileA, bufferA[:count]); err != nil {
+			return false
+		}
+		if _, err := io.ReadFull(fileB, bufferB[:count]); err != nil {
+			return false
+		}
+		if !bytes.Equal(bufferA[:count], bufferB[:count]) {
+			return false
+		}
+		prefixBytes -= int64(count)
+	}
+	tailA := make([]byte, tailBytes)
+	tailB := make([]byte, tailBytes)
+	if _, err := io.ReadFull(fileA, tailA); err != nil {
+		return false
+	}
+	if _, err := io.ReadFull(fileB, tailB); err != nil {
+		return false
+	}
+	return bytes.Equal(
+		pdfIDRe.ReplaceAll(tailA, []byte("/ID[<0><0>]")),
+		pdfIDRe.ReplaceAll(tailB, []byte("/ID[<0><0>]")),
+	)
 }
 
-func pdfSoftMatch(pathA, pathB string) bool {
-	tailA, err := pdfNormalizedTail(pathA)
-	if err != nil {
-		return false
+// walkOrderLess compares path components the way filepath.WalkDir visits them.
+// Comparing whole paths would place a.txt before a/x.txt, although WalkDir
+// visits the a directory first.
+func walkOrderLess(a, b string) bool {
+	for {
+		aPart, aRest, aMore := strings.Cut(a, "/")
+		bPart, bRest, bMore := strings.Cut(b, "/")
+		if aPart != bPart {
+			return aPart < bPart
+		}
+		if !aMore || !bMore {
+			return !aMore && bMore
+		}
+		a, b = aRest, bRest
 	}
-	tailB, err := pdfNormalizedTail(pathB)
-	if err != nil {
-		return false
-	}
-	return bytes.Equal(tailA, tailB)
 }
 
 func softIndexKey(fileName string, size uint64) string {
@@ -267,6 +309,9 @@ func compareScanOutputs(
 		excludedSystem: driveA.filteredOSNoise + driveB.filteredOSNoise,
 		softCompare:    softCompare,
 	}
+	if driveA.errors > 0 || driveB.errors > 0 {
+		return result, fmt.Errorf("cannot compare incomplete scans: 1st Drive had %d errors; 2nd Drive had %d errors", driveA.errors, driveB.errors)
+	}
 
 	driveAIter, err := newScanCSVIterator(driveA.outputPaths)
 	if err != nil {
@@ -283,18 +328,25 @@ func compareScanOutputs(
 	if err := os.MkdirAll(filepath.Dir(diffPath), 0o755); err != nil {
 		return result, err
 	}
-	diffFile, err := os.Create(diffPath)
+	stage, err := os.MkdirTemp(filepath.Dir(diffPath), scanStagePrefix)
+	if err != nil {
+		return result, err
+	}
+	defer os.RemoveAll(stage)
+	diffFile, err := os.Create(filepath.Join(stage, filepath.Base(diffPath)))
 	if err != nil {
 		return result, err
 	}
 	writer := csv.NewWriter(diffFile)
 	writeRow := func(values []string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return writer.Write(spreadsheetSafeRow(values))
 	}
 	writeErr := func(err error) (cloneVerificationDone, error) {
 		writer.Flush()
 		_ = diffFile.Close()
-		cleanupScanArtifacts(diffPath, result.reportPath)
 		return result, err
 	}
 
@@ -423,7 +475,7 @@ func compareScanOutputs(
 				return writeErr(err)
 			}
 
-		case nextB == nil || (nextA != nil && nextA.relativePath < nextB.relativePath):
+		case nextB == nil || (nextA != nil && walkOrderLess(nextA.relativePath, nextB.relativePath)):
 			// A path has no match in B — hold for hash cross-reference
 			unmatchedA[nextA.hashValue] = append(unmatchedA[nextA.hashValue], *nextA)
 			nextProgress(nextA.relativePath)
@@ -457,10 +509,16 @@ func compareScanOutputs(
 	}
 
 	for hash, aRows := range unmatchedA {
+		if err := ctx.Err(); err != nil {
+			return writeErr(err)
+		}
 		bRows := unmatchedB[hash]
 		if len(bRows) == 0 {
 			// No hash match in B — try PDF soft compare before flagging as missing
 			for _, r := range aRows {
+				if err := ctx.Err(); err != nil {
+					return writeErr(err)
+				}
 				softMatched := false
 				if softCompare && driveA.sourceDir != "" && driveB.sourceDir != "" &&
 					strings.ToLower(filepath.Ext(r.fileName)) == ".pdf" {
@@ -469,7 +527,7 @@ func compareScanOutputs(
 						bMatch := bCandidates[0]
 						pathA := filepath.Join(driveA.sourceDir, filepath.FromSlash(r.relativePath))
 						pathB := filepath.Join(driveB.sourceDir, filepath.FromSlash(bMatch.relativePath))
-						if pdfSoftMatch(pathA, pathB) {
+						if pdfSoftMatch(ctx, pathA, pathB) {
 							emitDiff(DiffRowPayload{
 								DiffType: "metadata-only (PDF document IDs)",
 								PathA:    r.relativePath,
@@ -538,6 +596,9 @@ func compareScanOutputs(
 			matchCount = len(bRows)
 		}
 		for i := 0; i < matchCount; i++ {
+			if err := ctx.Err(); err != nil {
+				return writeErr(err)
+			}
 			a, b := aRows[i], bRows[i]
 			emitDiff(DiffRowPayload{
 				DiffType: "moved/renamed",
@@ -608,6 +669,9 @@ func compareScanOutputs(
 	// Remaining unmatchedB entries have no hash anywhere on A (alarming)
 	for _, bRows := range unmatchedB {
 		for _, b := range bRows {
+			if err := ctx.Err(); err != nil {
+				return writeErr(err)
+			}
 			emitDiff(DiffRowPayload{
 				DiffType: "extra on 2nd Drive (no match)",
 				PathB:    b.relativePath,
@@ -628,6 +692,9 @@ func compareScanOutputs(
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return writeErr(err)
+	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
 		return writeErr(err)
@@ -638,8 +705,10 @@ func compareScanOutputs(
 
 	result.verdict = computeVerdict(result)
 	result.elapsed = time.Since(startedAt)
-	if err := writeCloneVerificationReport(result.reportPath, result); err != nil {
-		cleanupScanArtifacts(diffPath, result.reportPath)
+	if err := writeCloneVerificationReport(filepath.Join(stage, filepath.Base(result.reportPath)), result); err != nil {
+		return result, err
+	}
+	if err := publishScanArtifacts(ctx, stage, []string{diffPath, reportPath}); err != nil {
 		return result, err
 	}
 	return result, nil

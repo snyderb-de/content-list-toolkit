@@ -462,7 +462,7 @@
           <p>Produces a recursive CSV inventory of every file under a folder.</p>
           <ol class="steps-list" style="margin-top:12px">
             <li><strong>Pick a source folder.</strong> Browse to the drive or folder you want inventoried. Network drives work too, but expect slower throughput.</li>
-            <li><strong>Pick an output folder.</strong> Defaults to the source. Choose somewhere with enough free space — a CSV of 1M rows is roughly 200 MB.</li>
+            <li><strong>Pick an output folder.</strong> Defaults to the source folder’s parent. Choose a folder with enough free space — a CSV of 1M rows is roughly 200 MB.</li>
             <li><strong>Tune settings.</strong> See the Settings reference below — hash algorithm, exclusions, XLSX, etc.</li>
             <li><strong>Click Generate.</strong> The app first counts everything (so progress + ETA are real), then streams the scan to CSV.</li>
             <li><strong>Review the done summary.</strong> Top extensions, totals, sample of filtered rows.</li>
