@@ -1,5 +1,38 @@
 # TODO
 
+## P0 · Finish publishing v0.4.5
+
+The `v0.4.5` tag points to `449f1c2` on `main`. The scan and Clone Compare
+fixes merged in [#72](https://github.com/snyderb-de/content-list-toolkit/pull/72),
+and the version bump merged in [#73](https://github.com/snyderb-de/content-list-toolkit/pull/73).
+Local development checks and Go race tests passed.
+
+The [tagged release workflow](https://github.com/snyderb-de/content-list-toolkit/actions/runs/48147349312)
+built Windows successfully. GitHub canceled the macOS/Linux job before it
+started. The [job annotations](https://github.com/snyderb-de/content-list-toolkit/actions/runs/48147349312/job/147764804298)
+report repeated failures to acquire a hosted runner and a macOS arm64 capacity
+notice. The publishing job was skipped because it requires both builds.
+
+- [ ] Use **Re-run failed jobs** on the tagged workflow. Keep the existing tag.
+  The GitHub integration returned 403 when asked to rerun, and the local CLI
+  timed out reaching the GitHub API. Use an account with Actions write access.
+- [ ] Verify both build jobs and **Publish GitHub Release** pass, then check
+  that the [published release](https://github.com/snyderb-de/content-list-toolkit/releases/tag/v0.4.5)
+  has five nonempty downloads: the macOS universal GUI ZIP, macOS TUI binaries
+  for arm64 and amd64, the Linux amd64 TUI, and the Windows GUI executable.
+
+### Dependency PRs to review after publishing
+
+These PRs can be handled independently of v0.4.5.
+
+- [ ] [#70 · npm dependencies](https://github.com/snyderb-de/content-list-toolkit/pull/70)
+  Run the frontend build and tests. Check whether the update resolves the four
+  advisories reported for development dependencies. The production audit was clean.
+- [ ] [#71 · Go modules](https://github.com/snyderb-de/content-list-toolkit/pull/71)
+  Run the Go tests and verify the platform builds.
+- [ ] [#50 · GitHub Actions major updates](https://github.com/snyderb-de/content-list-toolkit/pull/50)
+  Review the major changes and verify that CI still builds and uploads artifacts.
+
 ## YouTube Upload (in progress)
 
 New left-hand screen. The operator fills a form or loads a row from a
