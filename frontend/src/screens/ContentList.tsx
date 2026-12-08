@@ -185,11 +185,15 @@ export default function ContentList() {
   }
 
   const start = async () => {
-    const exists = await CheckOutputExists(toWailsScanOptions(opts)).catch(() => false)
-    if (exists) {
-      setPhase('confirm-overwrite')
-    } else {
-      await doScan()
+    try {
+      if (await CheckOutputExists(toWailsScanOptions(opts))) {
+        setPhase('confirm-overwrite')
+      } else {
+        await doScan()
+      }
+    } catch (e) {
+      setErr(String(e))
+      setPhase('error')
     }
   }
 
@@ -204,10 +208,9 @@ export default function ContentList() {
     }
   }
 
-  const sameFolders = !!(opts.sourceDir && opts.outputDir && opts.sourceDir === opts.outputDir)
   const agencyMissingRCSeries = opts.agencyTemplate && !opts.agencyFields.rcSeries.trim()
   const agencyFieldError = opts.agencyTemplate ? agencyCodeError(opts.agencyFields) : ''
-  const canStart = opts.sourceDir.length > 0 && opts.outputDir.length > 0 && !sameFolders && !pathError && !agencyMissingRCSeries && !agencyFieldError
+  const canStart = opts.sourceDir.length > 0 && opts.outputDir.length > 0 && !pathError && !agencyMissingRCSeries && !agencyFieldError
 
   // ── Confirm overwrite ─────────────────────────────────────
   if (phase === 'confirm-overwrite') {
@@ -250,12 +253,7 @@ export default function ContentList() {
           <p className="card-title">Folders</p>
           <FolderPicker label="Source Folder" value={opts.sourceDir} onChange={v => set('sourceDir', v)} />
           <FolderPicker label="Output Folder" value={opts.outputDir} onChange={v => set('outputDir', v)} />
-          {sameFolders && (
-            <p className="danger-text" style={{ margin: '4px 0 8px' }}>
-              Source and output folders must be different.
-            </p>
-          )}
-          {!sameFolders && pathError && (
+          {pathError && (
             <p className="danger-text" style={{ margin: '4px 0 8px' }}>{pathError}</p>
           )}
           <div className="field">

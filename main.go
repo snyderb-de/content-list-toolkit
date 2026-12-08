@@ -499,7 +499,7 @@ func (m model) updateSourceStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, sourceKeys.Choose):
 		selected, ok := m.list.SelectedItem().(dirItem)
 		if !ok {
-			m.outputDir = m.sourceDir
+			m.outputDir = filepath.Dir(m.sourceDir)
 			m.stage = stagePickOutputDir
 			m.list = newDirectoryList(m.outputDir, "Output Folder")
 			m.list.SetSize(m.width-8, boundedListHeight(m.height))
@@ -516,7 +516,7 @@ func (m model) updateSourceStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.list.SetSize(m.width-8, boundedListHeight(m.height))
 		return m, nil
 	case msg.String() == " ":
-		m.outputDir = m.sourceDir
+		m.outputDir = filepath.Dir(m.sourceDir)
 		m.stage = stagePickOutputDir
 		m.list = newDirectoryList(m.outputDir, "Output Folder")
 		m.list.SetSize(m.width-8, boundedListHeight(m.height))
@@ -795,7 +795,11 @@ func (m model) updateOutputStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-			exists, err := ensureOutputPath(outputPath)
+			if _, err := resolveScanSource(m.sourceDir); err != nil {
+				m.err = err
+				return m, nil
+			}
+			exists, err := ensureOutputPath(outputPath, m.createXLSX && !m.foldersOnly)
 			if err != nil {
 				m.err = err
 				return m, nil
@@ -808,18 +812,7 @@ func (m model) updateOutputStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-			return m.beginScan(outputPath, scanOptions{
-				HashAlgorithm:    m.hashAlgorithm,
-				ExcludeHidden:    m.excludeHidden,
-				ExcludeSystem:    m.excludeSystem,
-				CreateXLSX:       m.createXLSX && !m.foldersOnly,
-				PreserveZeros:    m.preserveZeros,
-				DeleteCSV:        m.deleteCSV,
-				ExcludedExts:     excludedMap,
-				ExcludedExtsText: strings.TrimSpace(m.excludeInput.Value()),
-				FoldersOnly:      m.foldersOnly,
-				FolderDepth:      parseFolderDepth(m.depthInput.Value()),
-			})
+			return m.beginScan(outputPath, m.currentScanOptions(excludedMap))
 		}
 	}
 
@@ -844,17 +837,7 @@ func (m model) updateConfirmOverwriteStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 			m.stage = stageSetOutput
 			return m, nil
 		}
-		return m.beginScan(m.pendingPath, scanOptions{
-			HashAlgorithm:    m.hashAlgorithm,
-			ExcludeHidden:    m.excludeHidden,
-			ExcludeSystem:    m.excludeSystem,
-			CreateXLSX:       m.createXLSX && !m.foldersOnly,
-			PreserveZeros:    m.preserveZeros,
-			DeleteCSV:        m.deleteCSV,
-			ExcludedExts:     excludedMap,
-			ExcludedExtsText: strings.TrimSpace(m.excludeInput.Value()),
-			FoldersOnly:      m.foldersOnly,
-		})
+		return m.beginScan(m.pendingPath, m.currentScanOptions(excludedMap))
 	case "n", "N", "esc":
 		m.stage = stageSetOutput
 		m.pendingPath = ""
@@ -865,6 +848,21 @@ func (m model) updateConfirmOverwriteStage(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+func (m model) currentScanOptions(excludedMap map[string]struct{}) scanOptions {
+	return scanOptions{
+		HashAlgorithm:    m.hashAlgorithm,
+		ExcludeHidden:    m.excludeHidden,
+		ExcludeSystem:    m.excludeSystem,
+		CreateXLSX:       m.createXLSX && !m.foldersOnly,
+		PreserveZeros:    m.preserveZeros,
+		DeleteCSV:        m.deleteCSV,
+		ExcludedExts:     excludedMap,
+		ExcludedExtsText: strings.TrimSpace(m.excludeInput.Value()),
+		FoldersOnly:      m.foldersOnly,
+		FolderDepth:      parseFolderDepth(m.depthInput.Value()),
+	}
 }
 
 func (m model) beginScan(outputPath string, options scanOptions) (tea.Model, tea.Cmd) {
@@ -1341,7 +1339,7 @@ func waitForProgress() tea.Cmd {
 	})
 }
 
-func ensureOutputPath(outputPath string) (bool, error) {
+func ensureOutputPath(outputPath string, createXLSX bool) (bool, error) {
 	parent := filepath.Dir(outputPath)
 	if parent == "." {
 		cwd, err := os.Getwd()
@@ -1361,6 +1359,9 @@ func ensureOutputPath(outputPath string) (bool, error) {
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
+	}
+	if scanOutputExists(outputPath, createXLSX) {
+		return true, nil
 	}
 
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -1562,7 +1563,7 @@ func summarizeBySize(entries map[string]summaryEntry, limit int) []summaryEntry 
 }
 
 func defaultOutputPath(sourceDir string) string {
-	return filepath.Join(sourceDir, defaultOutputFilename(sourceDir))
+	return filepath.Join(filepath.Dir(sourceDir), defaultOutputFilename(sourceDir))
 }
 
 func defaultOutputFilename(sourceDir string) string {

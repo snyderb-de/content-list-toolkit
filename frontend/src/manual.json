@@ -34,7 +34,7 @@
         },
         {
           "type": "callout",
-          "text": "The source folder and the output folder have to be different, and Start Scan stays switched off until they are. If a file of the same name is already there, the app asks before overwriting it."
+          "text": "Choose an output folder with enough free space. If you save inside the source folder, the scan skips files belonging to that output. If output files of the same name already exist, the app asks before overwriting them."
         },
         {
           "type": "table",

@@ -90,20 +90,23 @@ type agencyTemplateFields struct {
 }
 
 type scanOptions struct {
-	HashAlgorithm    hashAlgorithm
-	ExcludeHidden    bool
-	ExcludeSystem    bool
-	CreateXLSX       bool
-	PreserveZeros    bool
-	DeleteCSV        bool
-	MaxRowsPerCSV    uint64
-	ExcludedExts     map[string]struct{}
-	ExcludedExtsText string
-	FoldersOnly      bool
-	FolderDepth      int
-	AgencyTemplate   bool
-	AgencyFields     agencyTemplateFields
-	hashFileFn       func(context.Context, string, hashAlgorithm) (string, error) // tests only
+	skipOutput        func(string, fs.DirEntry) bool
+	additionalOutputs []string
+	exactOutputs      []string
+	HashAlgorithm     hashAlgorithm
+	ExcludeHidden     bool
+	ExcludeSystem     bool
+	CreateXLSX        bool
+	PreserveZeros     bool
+	DeleteCSV         bool
+	MaxRowsPerCSV     uint64
+	ExcludedExts      map[string]struct{}
+	ExcludedExtsText  string
+	FoldersOnly       bool
+	FolderDepth       int
+	AgencyTemplate    bool
+	AgencyFields      agencyTemplateFields
+	hashFileFn        func(context.Context, string, hashAlgorithm) (string, error) // tests only
 }
 
 type scanWork struct {
@@ -183,9 +186,18 @@ func countScanTargets(ctx context.Context, sourceDir string, options scanOptions
 		default:
 		}
 		if walkErr != nil {
+			if path == sourceDir {
+				return walkErr
+			}
 			return nil
 		}
 
+		if options.skipOutput != nil && options.skipOutput(path, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			if path != sourceDir && isAlwaysExcludedDir(d.Name()) {
 				return filepath.SkipDir
@@ -400,11 +412,9 @@ func (w *csvReportWriter) flushCurrent() error {
 }
 
 func (w *csvReportWriter) closeCurrent() error {
-	if err := w.flushCurrent(); err != nil {
-		return err
-	}
+	err := w.flushCurrent()
 	if w.file != nil {
-		err := w.file.Close()
+		err = errors.Join(err, w.file.Close())
 		w.file = nil
 		w.buffer = nil
 		w.writer = nil
@@ -412,7 +422,7 @@ func (w *csvReportWriter) closeCurrent() error {
 	}
 	w.buffer = nil
 	w.writer = nil
-	return nil
+	return err
 }
 
 func agencyFileFormat(ext string) string {
@@ -510,6 +520,66 @@ func runScan(sourceDir, outputPath string, options scanOptions) (scanDoneMsg, er
 }
 
 func runScanWithContext(parent context.Context, sourceDir, outputPath string, options scanOptions) (scanDoneMsg, error) {
+	source, err := resolveScanSource(sourceDir)
+	if err != nil {
+		return scanDoneMsg{}, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	token := setActiveScanCancel(cancel)
+	defer clearActiveScanCancel(token)
+	if err := ctx.Err(); err != nil {
+		return scanDoneMsg{}, err
+	}
+	dir := filepath.Dir(outputPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return scanDoneMsg{}, err
+	}
+	stage, err := os.MkdirTemp(dir, scanStagePrefix)
+	if err != nil {
+		return scanDoneMsg{}, err
+	}
+	defer os.RemoveAll(stage)
+	options.skipOutput, err = scanOutputFilter(outputPath, stage, options.additionalOutputs, options.exactOutputs)
+	if err != nil {
+		return scanDoneMsg{}, err
+	}
+	done, err := scanToStage(ctx, source, filepath.Join(stage, filepath.Base(outputPath)), options)
+	if err != nil {
+		return scanDoneMsg{}, err
+	}
+	done.sourceName = folderDisplayName(sourceDir)
+	finalPath := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	done.outputPath = finalPath(done.outputPath)
+	done.xlsxPath = finalPath(done.xlsxPath)
+	done.reportPath = finalPath(done.reportPath)
+	var destinations []string
+	for i, path := range done.outputPaths {
+		done.outputPaths[i] = finalPath(path)
+		if !done.csvDeleted {
+			destinations = append(destinations, done.outputPaths[i])
+		}
+	}
+	for i, path := range done.xlsxPaths {
+		done.xlsxPaths[i] = finalPath(path)
+		destinations = append(destinations, done.xlsxPaths[i])
+	}
+	if err := writeScanReport(filepath.Join(stage, filepath.Base(done.reportPath)), done); err != nil {
+		return scanDoneMsg{}, err
+	}
+	destinations = append(destinations, done.reportPath)
+	if err := publishScanArtifacts(ctx, stage, destinations); err != nil {
+		return scanDoneMsg{}, err
+	}
+	return done, nil
+}
+
+func scanToStage(parent context.Context, sourceDir, outputPath string, options scanOptions) (scanDoneMsg, error) {
 	if options.FoldersOnly {
 		return runFolderOnlyScanWithContext(parent, sourceDir, outputPath, options)
 	}
@@ -522,8 +592,6 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	}
 	startedAt := time.Now()
 	ctx, cancel := context.WithCancel(parent)
-	token := setActiveScanCancel(cancel)
-	defer clearActiveScanCancel(token)
 	defer cancel()
 
 	setProgress(globalProgress{
@@ -534,9 +602,6 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 
 	counts, err := countScanTargets(ctx, sourceDir, options, startedAt)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			cleanupScanArtifacts(outputPath, "", "")
-		}
 		return scanDoneMsg{}, err
 	}
 
@@ -630,9 +695,18 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 			}
 			if walkErr != nil {
 				stats.errors.Add(1)
+				if path == sourceDir {
+					return walkErr
+				}
 				return nil
 			}
 
+			if options.skipOutput != nil && options.skipOutput(path, d) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
 				if path != sourceDir && isAlwaysExcludedDir(d.Name()) {
 					stats.filtered.Add(1)
@@ -833,11 +907,8 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	if walkErr := <-walkErrCh; walkErr != nil && !errors.Is(walkErr, context.Canceled) {
 		return scanDoneMsg{}, walkErr
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		_ = reportWriter.Close()
-		writerClosed = true
-		cleanupScanArtifacts(reportWriter.CSVPaths()...)
-		return scanDoneMsg{}, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return scanDoneMsg{}, err
 	}
 	if err := reportWriter.Finalize(stats.files.Load()); err != nil {
 		return scanDoneMsg{}, err
@@ -861,7 +932,10 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	if options.CreateXLSX {
 		xlsxStartedAt := time.Now()
 		for index, csvPartPath := range csvPaths {
-			nextXLSXPath := strings.TrimSuffix(csvPartPath, filepath.Ext(csvPartPath)) + ".xlsx"
+			if err := ctx.Err(); err != nil {
+				return scanDoneMsg{}, err
+			}
+			nextXLSXPath := scanXLSXPath(csvPartPath)
 			currentLabel := filepath.Base(nextXLSXPath)
 			if len(csvPaths) > 1 {
 				currentLabel = fmt.Sprintf("%s (%d/%d)", currentLabel, index+1, len(csvPaths))
@@ -879,12 +953,7 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 				startedAt:        startedAt,
 				phaseStartedAt:   xlsxStartedAt,
 			})
-			if err := convertCSVToXLSX(csvPartPath, nextXLSXPath, options.PreserveZeros); err != nil {
-				if errors.Is(err, context.Canceled) {
-					cleanupPaths := append([]string{}, csvPaths...)
-					cleanupPaths = append(cleanupPaths, xlsxPaths...)
-					cleanupScanArtifacts(cleanupPaths...)
-				}
+			if err := convertCSVToXLSXContext(ctx, csvPartPath, nextXLSXPath, options.PreserveZeros); err != nil {
 				return scanDoneMsg{}, err
 			}
 			xlsxPaths = append(xlsxPaths, nextXLSXPath)
@@ -903,7 +972,7 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 		xlsxPath = xlsxPaths[0]
 	}
 
-	reportPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + "-report.txt"
+	reportPath := scanReportPath(outputPath)
 	report := scanDoneMsg{
 		files:           stats.files.Load(),
 		directories:     stats.directories.Load(),
@@ -940,15 +1009,8 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 		lastCSVItem:     lastCSVItem,
 		agencyTemplate:  options.AgencyTemplate,
 	}
-	if err := writeScanReport(reportPath, report); err != nil {
+	if err := ctx.Err(); err != nil {
 		return scanDoneMsg{}, err
-	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		cleanupPaths := append([]string{}, csvPaths...)
-		cleanupPaths = append(cleanupPaths, xlsxPaths...)
-		cleanupPaths = append(cleanupPaths, reportPath)
-		cleanupScanArtifacts(cleanupPaths...)
-		return scanDoneMsg{}, ctx.Err()
 	}
 
 	return report, nil
@@ -973,8 +1035,6 @@ func folderRelDepth(relSlash string) int {
 func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath string, options scanOptions) (scanDoneMsg, error) {
 	startedAt := time.Now()
 	ctx, cancel := context.WithCancel(parent)
-	token := setActiveScanCancel(cancel)
-	defer clearActiveScanCancel(token)
 	defer cancel()
 
 	setProgress(globalProgress{
@@ -990,7 +1050,19 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 			return ctx.Err()
 		default:
 		}
-		if walkErr != nil || !d.IsDir() || path == sourceDir {
+		if walkErr != nil {
+			if path == sourceDir {
+				return walkErr
+			}
+			return nil
+		}
+		if options.skipOutput != nil && options.skipOutput(path, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() || path == sourceDir {
 			return nil
 		}
 		if isAlwaysExcludedDir(d.Name()) {
@@ -1033,16 +1105,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 	buf := bufio.NewWriterSize(f, 1<<20)
 	csvWriter := csv.NewWriter(buf)
 
-	fileClosed := false
-	closeFile := func() {
-		if !fileClosed {
-			csvWriter.Flush()
-			buf.Flush() //nolint:errcheck
-			f.Close()   //nolint:errcheck
-			fileClosed = true
-		}
-	}
-	defer closeFile()
+	defer f.Close()
 
 	if err := csvWriter.Write([]string{"Path From Root Folder"}); err != nil {
 		return scanDoneMsg{}, err
@@ -1050,6 +1113,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 
 	scanStartedAt := time.Now()
 	var dirCount uint64
+	var scanErrors uint64
 	var filteredCount uint64
 	var filteredHidden uint64
 	var filteredOSNoise uint64
@@ -1071,7 +1135,20 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 			return ctx.Err()
 		default:
 		}
-		if walkErr != nil || !d.IsDir() || path == sourceDir {
+		if walkErr != nil {
+			scanErrors++
+			if path == sourceDir {
+				return walkErr
+			}
+			return nil
+		}
+		if options.skipOutput != nil && options.skipOutput(path, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() || path == sourceDir {
 			return nil
 		}
 		if isAlwaysExcludedDir(d.Name()) {
@@ -1123,14 +1200,15 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 	if flushErr := csvWriter.Error(); flushErr != nil {
 		return scanDoneMsg{}, flushErr
 	}
-	closeFile()
+	if err := errors.Join(buf.Flush(), f.Close()); err != nil {
+		return scanDoneMsg{}, err
+	}
 
 	if walkErr != nil && !errors.Is(walkErr, context.Canceled) {
 		return scanDoneMsg{}, walkErr
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		cleanupScanArtifacts(csvPath)
-		return scanDoneMsg{}, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return scanDoneMsg{}, err
 	}
 
 	maxRowsPerCSV := options.MaxRowsPerCSV
@@ -1138,12 +1216,12 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		maxRowsPerCSV = defaultMaxRowsPerCSV
 	}
 
-	reportPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + "-report.txt"
+	reportPath := scanReportPath(outputPath)
 	report := scanDoneMsg{
 		files:           0,
 		directories:     dirCount,
 		bytes:           0,
-		errors:          0,
+		errors:          scanErrors,
 		filtered:        filteredCount,
 		sourceName:      folderDisplayName(sourceDir),
 		sourceDir:       sourceDir,
@@ -1165,23 +1243,10 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		firstCSVItem:    firstCSVItem,
 		lastCSVItem:     lastCSVItem,
 	}
-	if err := writeScanReport(reportPath, report); err != nil {
+	if err := ctx.Err(); err != nil {
 		return scanDoneMsg{}, err
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		cleanupScanArtifacts(csvPath, reportPath)
-		return scanDoneMsg{}, ctx.Err()
-	}
 	return report, nil
-}
-
-func cleanupScanArtifacts(paths ...string) {
-	for _, pathValue := range paths {
-		if strings.TrimSpace(pathValue) == "" {
-			continue
-		}
-		_ = os.Remove(pathValue)
-	}
 }
 
 func writeScanReport(reportPath string, done scanDoneMsg) error {
@@ -1535,6 +1600,10 @@ func copyFileWithinRoots(sourceRoot, destRoot *os.Root, relative string) (os.Fil
 }
 
 func convertCSVToXLSX(csvPath, xlsxPath string, preserveZeros bool) error {
+	return convertCSVToXLSXContext(context.Background(), csvPath, xlsxPath, preserveZeros)
+}
+
+func convertCSVToXLSXContext(ctx context.Context, csvPath, xlsxPath string, preserveZeros bool) error {
 	file, err := os.Open(csvPath)
 	if err != nil {
 		return err
@@ -1563,6 +1632,9 @@ func convertCSVToXLSX(csvPath, xlsxPath string, preserveZeros bool) error {
 	rowCount := 0
 	maxCols := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		row, readErr := reader.Read()
 		if errors.Is(readErr, io.EOF) {
 			break
