@@ -100,8 +100,14 @@ Windows Wails GUI path:
 Automated checks:
 
 ```bash
-go test ./...
+./scripts/dev_check.sh
 ```
+
+The script installs the locked frontend dependencies, checks the committed
+manual mirror, builds the assets embedded by the Go app, then runs vet and the
+Go and frontend tests. Run `npm --prefix frontend ci` and
+`npm --prefix frontend run build` first if running `go test ./...` directly on
+a fresh checkout.
 
 The golden fixtures under `testing/` began as cross-language parity checks
 against the Python runtime. They outlived it: `scan_test.go` and
@@ -109,7 +115,7 @@ against the Python runtime. They outlived it: `scan_test.go` and
 
 Shared helper scripts:
 
-- `./scripts/dev_check.sh` runs vet and the full test suite
+- `./scripts/dev_check.sh` prepares the frontend and runs vet and the full test suite
 
 Tool-oriented testing layout:
 

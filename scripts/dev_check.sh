@@ -5,12 +5,14 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 cd "$ROOT_DIR"
 
+# Check the committed manual before the frontend build regenerates it.
+npm --prefix frontend run --silent manual:check
+npm --prefix frontend ci
+npm --prefix frontend run --silent build
+
 go vet ./...
 go test ./...
 
-# The in-app manual and its HTML mirror are generated from one source. This
-# fails when the committed mirror no longer matches it.
-npm --prefix frontend run --silent manual:check
 npm --prefix frontend run --silent test
 
 echo "All checks passed."
