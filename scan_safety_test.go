@@ -98,6 +98,7 @@ func TestOverwriteCheckIncludesGeneratedXLSXAndReport(t *testing.T) {
 		filepath.Join(root, "report-1000.csv"),
 		filepath.Join(root, "report-report.txt"),
 		filepath.Join(root, "report-exclusions.txt"),
+		filepath.Join(root, "report-exclusions.csv"),
 	} {
 		if err := os.WriteFile(artifact, []byte("previous result"), 0o644); err != nil {
 			t.Fatal(err)

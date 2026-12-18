@@ -126,6 +126,7 @@ type ScanDonePayload struct {
 	FailedFiles     uint64         `json:"failedFiles"`
 	SkippedFiles    uint64         `json:"skippedFiles"`
 	Encountered     uint64         `json:"encountered"`
+	AuditCSVPath    string         `json:"auditCSVPath"`
 	AuditPath       string         `json:"auditPath"`
 	Files           uint64         `json:"files"`
 	Directories     uint64         `json:"directories"`

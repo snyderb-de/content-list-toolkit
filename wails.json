@@ -7,13 +7,12 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
-    "name": "Bryan Snyder",
-    "email": "snyderb.de@gmail.com"
+    "name": "Bryan Snyder"
   },
   "info": {
     "companyName": "Bryan Snyder",
     "productName": "Content List Toolkit",
-    "productVersion": "0.4.7",
+    "productVersion": "0.4.8",
     "copyright": "Copyright © 2026 Bryan Snyder",
     "comments": "Content List Toolkit"
   }

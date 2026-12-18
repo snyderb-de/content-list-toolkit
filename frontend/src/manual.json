@@ -502,7 +502,7 @@
             "The app names output files with the source folder name and the date and time of the job.",
             "CSV files open in Excel and other spreadsheet tools.",
             "XLSX files are Excel workbooks. Create one when the final handoff should be an Excel file.",
-            "The report gives file counts and names the exclusions log. The log lists skipped paths and reasons. Skipped folders are listed once because their contents were not scanned.",
+            "The report gives file counts and names both exclusions logs. Open the TXT file to read the reasons or the CSV file to sort and filter them in Excel. Both logs are kept even when the inventory CSV is deleted after Excel export. Skipped folders are listed once because their contents were not scanned.",
             "Very large jobs may be split into multiple spreadsheet parts so Excel can still open them."
           ]
         }

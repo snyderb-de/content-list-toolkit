@@ -596,7 +596,8 @@ export default function ContentList() {
           }}>Open Output Folder</button>
           {result.xlsxPath && <button className="btn btn-outline" onClick={() => OpenPath(result.xlsxPath)}>Open XLSX</button>}
           {result.reportPath && <button className="btn btn-outline" onClick={() => OpenPath(result.reportPath)}>Open Report</button>}
-          {result.auditPath && <button className="btn btn-outline" onClick={() => OpenPath(result.auditPath)}>Open Exclusions Log</button>}
+          {result.auditPath && <button className="btn btn-outline" onClick={() => OpenPath(result.auditPath)}>Open Exclusions (TXT)</button>}
+          {result.auditCSVPath && <button className="btn btn-outline" onClick={() => OpenPath(result.auditCSVPath)}>Open Exclusions (CSV)</button>}
           <button className="btn btn-ghost" onClick={() => reset(true)}>New Scan</button>
         </div>
       </div>

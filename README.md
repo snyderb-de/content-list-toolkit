@@ -29,7 +29,7 @@ Choose **Include all files** to clear extension, dot-name and system filters and
 
 Save the inventory outside the selected tree when possible. The scanner skips its own working directory, reserved output names in the destination, links and other non-regular entries. It counts subfolders below the selected root. A folder excluded by a filter is recorded once without reading its descendants.
 
-Keep the report and the matching **-exclusions.txt** log with the inventory. The report reconciles encountered file entries against included, skipped and failed entries. Unreadable folders can hide additional files. Review all errors and rescan before treating the inventory as complete. The log includes relative names and should receive the same access controls as the inventory.
+Keep the report and the matching **-exclusions.txt** and **-exclusions.csv** logs with the inventory. The report reconciles encountered file entries against included, skipped and failed entries. Unreadable folders can hide additional files. Review all errors and rescan before treating the inventory as complete. Both logs include relative names and should receive the same access controls as the inventory.
 
 ## Runtime And Deploy Paths
 

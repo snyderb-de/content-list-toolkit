@@ -94,6 +94,7 @@ export interface ScanDonePayload {
   skippedFiles: number
   encountered: number
   auditPath: string
+  auditCSVPath: string
   files: number
   directories: number
   bytes: number

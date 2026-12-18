@@ -591,7 +591,7 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	done.outputPath = finalPath(done.outputPath)
 	done.xlsxPath = finalPath(done.xlsxPath)
 	done.reportPath = finalPath(done.reportPath)
-	destinations := []string{auditPath}
+	destinations := []string{auditPath, scanAuditCSVPath(auditPath)}
 	for i, path := range done.outputPaths {
 		done.outputPaths[i] = finalPath(path)
 		if !done.csvDeleted {
@@ -742,20 +742,20 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 					return filepath.SkipDir
 				}
 				stats.filtered.Add(1)
-				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "reserved scan output"))
+				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "This name is reserved for a scan result. The scan skips its own output."))
 				return nil
 			}
 			if d.IsDir() {
 				if path != sourceDir && options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 					stats.filtered.Add(1)
 					filteredOSNoise++
-					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "os noise directory"))
+					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "The system file filter skips this folder and everything inside it."))
 					return filepath.SkipDir
 				}
 				if path != sourceDir && options.ExcludeHidden && isHiddenName(d.Name()) {
 					stats.filtered.Add(1)
 					filteredHidden++
-					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "hidden directory"))
+					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "The hidden file filter skips folders whose names start with a dot, including their contents."))
 					setProgress(globalProgress{
 						phase:            progressPhaseScanning,
 						files:            stats.files.Load(),
@@ -825,7 +825,7 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 			}
 			if !info.Mode().IsRegular() {
 				stats.filtered.Add(1)
-				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "link or non-regular file"))
+				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "This item is a link or a special file. The scan only reads regular files."))
 				return nil
 			}
 			createdAt, createdAvailable := fileCreationTime(info)
@@ -1199,13 +1199,13 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		if options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 			filteredCount++
 			filteredOSNoise++
-			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "os noise directory"))
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "The system file filter skips this folder and everything inside it."))
 			return filepath.SkipDir
 		}
 		if options.ExcludeHidden && isHiddenName(d.Name()) {
 			filteredCount++
 			filteredHidden++
-			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "hidden directory"))
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "The hidden file filter skips folders whose names start with a dot, including their contents."))
 			return filepath.SkipDir
 		}
 		relative, relErr := filepath.Rel(sourceDir, path)
@@ -1218,7 +1218,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		depth := folderRelDepth(relSlash)
 		if options.FolderDepth > 0 && depth > options.FolderDepth {
 			filteredCount++
-			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "depth limit"))
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "This folder is deeper than the number of levels selected for the scan."))
 			return filepath.SkipDir
 		}
 		if err := csvWriter.Write(spreadsheetSafeRow([]string{relSlash})); err != nil {
@@ -1240,7 +1240,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 			phaseStartedAt:   scanStartedAt,
 		})
 		if options.FolderDepth > 0 && depth == options.FolderDepth {
-			options.audit.record(path, "Depth boundary", "folder included; descendants outside requested depth")
+			options.audit.record(path, "Depth boundary", "This folder was listed. The scan stopped here because it reached the selected folder depth.")
 			return filepath.SkipDir
 		}
 		return nil

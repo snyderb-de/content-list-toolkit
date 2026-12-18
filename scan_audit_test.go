@@ -156,3 +156,55 @@ func TestExclusionLogCancellation(t *testing.T) {
 		t.Fatal("cancellation lost prior exclusions log")
 	}
 }
+
+func TestExclusionsCSVSurvivesExcelExport(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	for _, name := range []string{"=a,b.tmp", "ok.txt", "blocked.txt"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := runScan(src, filepath.Join(dst, "list.csv"), scanOptions{ExcludeSystem: true, CreateXLSX: true, DeleteCSV: true, HashAlgorithm: hashAlgorithmSHA256, hashFileFn: func(_ context.Context, path string, _ hashAlgorithm) (string, error) {
+		if filepath.Base(path) == "blocked.txt" {
+			return "", os.ErrPermission
+		}
+		return "test", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, err := os.ReadFile(d.auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := readCSVRows(t, filepath.Join(dst, "list-exclusions.csv"))
+	if len(rows) != 3 || strings.Join(rows[0], ",") != "Outcome,Relative path,Reason" {
+		t.Fatal(rows)
+	}
+	want := map[string]string{"\t=a,b.tmp": "ending in .tmp", "blocked.txt": "Access was denied"}
+	for _, row := range rows[1:] {
+		reason, ok := want[row[1]]
+		if !ok || !strings.Contains(row[2], reason) || !strings.Contains(string(txt), row[2]) {
+			t.Fatal(row)
+		}
+		delete(want, row[1])
+	}
+	if len(want) != 0 || !d.csvDeleted {
+		t.Fatal(d)
+	}
+}
+
+func TestFolderAuditCSV(t *testing.T) {
+	src := t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, ".hidden"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := runScan(src, filepath.Join(t.TempDir(), "folders.csv"), scanOptions{FoldersOnly: true, ExcludeHidden: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := readCSVRows(t, scanAuditCSVPath(d.auditPath))
+	if len(rows) != 2 || rows[1][0] != "Skipped folder" || rows[1][1] != ".hidden" || !strings.Contains(rows[1][2], "start with a dot") {
+		t.Fatal(rows)
+	}
+}

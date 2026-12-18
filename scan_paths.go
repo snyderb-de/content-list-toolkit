@@ -46,7 +46,7 @@ func scanXLSXPath(csvPath string) string {
 // scanArtifactName recognizes the numbered output family without requiring
 // earlier parts to exist. Fold case conservatively for case-insensitive volumes.
 func scanArtifactName(outputPath, name string, createXLSX bool) bool {
-	if strings.EqualFold(name, filepath.Base(scanReportPath(outputPath))) || strings.EqualFold(name, filepath.Base(scanAuditPath(outputPath))) {
+	if strings.EqualFold(name, filepath.Base(scanReportPath(outputPath))) || strings.EqualFold(name, filepath.Base(scanAuditPath(outputPath))) || strings.EqualFold(name, filepath.Base(scanAuditCSVPath(scanAuditPath(outputPath)))) {
 		return true
 	}
 	name = strings.ToLower(name)

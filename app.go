@@ -17,7 +17,7 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "0.4.7"
+const appVersion = "0.4.8"
 
 type App struct {
 	ctx            context.Context
@@ -336,6 +336,7 @@ func (a *App) StartScan(opts ScanOptions) error {
 			FilteredHidden:  done.filteredHidden,
 			FilteredSystem:  done.filteredOSNoise,
 			AuditPath:       done.auditPath,
+			AuditCSVPath:    scanAuditCSVPath(done.auditPath),
 			Encountered:     done.audit.discovered,
 			SkippedFiles:    done.audit.omitted,
 			FailedFiles:     done.audit.failed,
