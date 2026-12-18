@@ -626,3 +626,33 @@ func ensureDir(path string) error {
 func writeFixtureFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+func TestLongStagedXLSXPath(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "sample.txt"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The private staging directory pushes the workbook past SaveAs's 207-character limit.
+	dir := filepath.Join(root, strings.Repeat("x", max(1, 194-len(root))))
+	done, err := runScan(source, filepath.Join(dir, "list.csv"), scanOptions{CreateXLSX: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(done.xlsxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	book, err := excelize.OpenReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	if got, err := book.GetCellValue("Sheet1", "A2"); err != nil || got != "sample.txt" {
+		t.Fatalf("A2 = %q, err = %v", got, err)
+	}
+}

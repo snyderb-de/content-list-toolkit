@@ -1693,7 +1693,14 @@ func convertCSVToXLSXContext(ctx context.Context, csvPath, xlsxPath string, pres
 		}
 	}
 
-	return workbook.SaveAs(xlsxPath)
+	// SaveAs checks the full temporary path against Excel's path limit.
+	// Write to the staged file directly so the private directory adds no penalty.
+	out, err := os.Create(xlsxPath)
+	if err != nil {
+		return err
+	}
+	writeErr := workbook.Write(out)
+	return errors.Join(writeErr, out.Close())
 }
 
 func parseUintString(value string) interface{} {

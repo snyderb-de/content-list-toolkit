@@ -1,0 +1,2 @@
+# Scanner tests compare literal byte counts and SHA-256 digests.
+testing/content-scan/fixtures/source/** -text
