@@ -526,6 +526,9 @@ func runScan(sourceDir, outputPath string, options scanOptions) (scanDoneMsg, er
 }
 
 func runScanWithContext(parent context.Context, sourceDir, outputPath string, options scanOptions) (scanDoneMsg, error) {
+	if runtime.GOOS == "windows" && strings.ContainsAny(filepath.Base(outputPath), `<>:"|?*`) {
+		return scanDoneMsg{}, errors.New("invalid Windows output filename. Remove special characters such as the colon after the drive letter")
+	}
 	source, err := resolveScanSource(sourceDir)
 	if err != nil {
 		return scanDoneMsg{}, err

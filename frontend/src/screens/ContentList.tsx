@@ -1,3 +1,4 @@
+import { scanFilename } from './scanFilename'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckOutputExists, GetScanDefaults, OpenPath, RevealPath, SaveSettings, StartScan, CancelScan, ValidateScanPaths } from '../../wailsjs/go/main/App'
@@ -10,15 +11,6 @@ import SavedOutputs from '../components/SavedOutputs'
 import { AgencyTemplateFields, HASH_ALGORITHMS, ScanDonePayload, ScanOptions, ScanProgressPayload } from '../types'
 
 type Phase = 'idle' | 'scanning' | 'done' | 'error' | 'canceled' | 'confirm-overwrite'
-
-function defaultOutputFilename(sourceDir: string): string {
-  const parts = sourceDir.replace(/\\/g, '/').split('/').filter(Boolean)
-  const name = parts.pop() || 'content-list'
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`
-  return `${name}-content-list-${stamp}.csv`
-}
 
 const DEFAULT_AGENCY_FIELDS: AgencyTemplateFields = {
   rg: '',
@@ -61,15 +53,6 @@ const DEFAULT_OPTS: ScanOptions = {
 
 const toWailsScanOptions = (value: ScanOptions): main.ScanOptions =>
   value as unknown as main.ScanOptions
-
-function defaultFolderListFilename(sourceDir: string): string {
-  const parts = sourceDir.replace(/\\/g, '/').split('/').filter(Boolean)
-  const name = parts.pop() || 'folder-list'
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`
-  return `${name}-folder-list-${stamp}.csv`
-}
 
 function fmtNum(n: number)  { return n.toLocaleString() }
 function fmtBytes(b: number) {
@@ -116,15 +99,9 @@ export default function ContentList() {
 
   useEffect(() => {
     if (opts.sourceDir) {
-      setOpts(o => ({ ...o, outputFile: opts.foldersOnly ? defaultFolderListFilename(opts.sourceDir) : defaultOutputFilename(opts.sourceDir) }))
+      setOpts(o => ({ ...o, outputFile: scanFilename(o.sourceDir, o.foldersOnly) }))
     }
-  }, [opts.sourceDir])
-
-  useEffect(() => {
-    if (opts.sourceDir) {
-      setOpts(o => ({ ...o, outputFile: opts.foldersOnly ? defaultFolderListFilename(opts.sourceDir) : defaultOutputFilename(opts.sourceDir) }))
-    }
-  }, [opts.foldersOnly])
+  }, [opts.sourceDir, opts.foldersOnly])
 
   useEffect(() => {
     if (!opts.sourceDir && !opts.outputDir) return
