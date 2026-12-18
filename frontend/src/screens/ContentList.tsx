@@ -6,6 +6,7 @@ import { EventsOff, EventsOn } from '../../wailsjs/runtime/runtime'
 import FolderPicker from '../components/FolderPicker'
 import ProgressBar from '../components/ProgressBar'
 import Toggle from '../components/Toggle'
+import SavedOutputs from '../components/SavedOutputs'
 import { AgencyTemplateFields, HASH_ALGORITHMS, ScanDonePayload, ScanOptions, ScanProgressPayload } from '../types'
 
 type Phase = 'idle' | 'scanning' | 'done' | 'error' | 'canceled' | 'confirm-overwrite'
@@ -602,9 +603,7 @@ export default function ContentList() {
         </div>
 
         <div className="stat-row"><span className="stat-row-label">Source</span><span className="stat-row-value">{result.sourceName}</span></div>
-        <div className="stat-row"><span className="stat-row-label">Output</span><span className="stat-row-value">{result.outputPath}</span></div>
-        <div className="stat-row"><span className="stat-row-label">CSV parts</span><span className="stat-row-value">{result.csvPartCount}</span></div>
-        {result.xlsxPath && <div className="stat-row"><span className="stat-row-label">XLSX</span><span className="stat-row-value">{result.xlsxPath}</span></div>}
+        <SavedOutputs result={result} />
         {result.reportPath && <div className="stat-row"><span className="stat-row-label">Report</span><span className="stat-row-value">{result.reportPath}</span></div>}
         <div className="stat-row"><span className="stat-row-label">Hash</span><span className="stat-row-value">{result.hashAlgorithm.toUpperCase()}</span></div>
         <div className="stat-row"><span className="stat-row-label">Hidden filtered</span><span className="stat-row-value">{fmtNum(result.filteredHidden)}</span></div>
@@ -614,7 +613,7 @@ export default function ContentList() {
 
         <div className="result-actions">
           <button className="btn btn-primary" onClick={() => {
-            const p = result.outputPath
+            const p = result.csvDeleted ? result.xlsxPath : result.outputPath
             const dir = p.substring(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')))
             OpenPath(dir || p)
           }}>Open Output Folder</button>
