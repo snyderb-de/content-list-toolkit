@@ -89,6 +89,11 @@ export interface ScanProgressPayload {
 }
 
 export interface ScanDonePayload {
+  skippedFolders: number
+  failedFiles: number
+  skippedFiles: number
+  encountered: number
+  auditPath: string
   files: number
   directories: number
   bytes: number

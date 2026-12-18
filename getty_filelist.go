@@ -94,7 +94,7 @@ func collectAccessFileNames(entries []os.DirEntry) (names []string, skipped int)
 		}
 		// .DS_Store and Thumbs.db are never records, and a hidden file pasted
 		// into a collection sheet is somebody's afternoon.
-		if isAlwaysExcludedFile(name) || isHiddenName(name) {
+		if isOSNoiseFile(name) || isHiddenName(name) {
 			skipped++
 			continue
 		}

@@ -23,6 +23,14 @@ The app supports:
 - plain-text scan reports
 - integrated email-file copy with manifest output
 
+## Checking a Content List inventory
+
+Choose **Include all files** to clear extension, dot-name and system filters and leave folder-only mode. New installations start with filters off. On upgrade, the old automatic system and dot-name defaults reset once. Previously saved extension lists remain visible. Subsequent scans remember explicit preferences. The separate clone comparison and Getty workflows retain their own filters.
+
+Save the inventory outside the selected tree when possible. The scanner skips its own working directory, reserved output names in the destination, links and other non-regular entries. It counts subfolders below the selected root. A folder excluded by a filter is recorded once without reading its descendants.
+
+Keep the report and the matching **-exclusions.txt** log with the inventory. The report reconciles encountered file entries against included, skipped and failed entries. Unreadable folders can hide additional files. Review all errors and rescan before treating the inventory as complete. The log includes relative names and should receive the same access controls as the inventory.
+
 ## Runtime And Deploy Paths
 
 Core app/runtime files:

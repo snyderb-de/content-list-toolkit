@@ -48,12 +48,12 @@
               "Adds a unique fingerprint for each file so copies can be checked later. BLAKE3 is the usual fast choice; choose Off for a quick list."
             ],
             [
-              "Exclude hidden files",
-              "Leaves out hidden computer files that are usually not part of the records."
+              "Exclude dot-prefixed files and folders",
+              "Skips names beginning with a period, including whole folders."
             ],
             [
-              "Exclude common system files",
-              "Leaves out small files created by Windows or macOS, such as Thumbs.db or .DS_Store."
+              "Exclude OS folders, system files, temporary files and lock files",
+              "Off by default. When enabled, skips names such as Thumbs.db, .DS_Store, ~$ files and .tmp files. Use Include all files to clear all file filters."
             ],
             [
               "Exclude extensions",
@@ -502,7 +502,7 @@
             "The app names output files with the source folder name and the date and time of the job.",
             "CSV files open in Excel and other spreadsheet tools.",
             "XLSX files are Excel workbooks. Create one when the final handoff should be an Excel file.",
-            "The report file includes totals, the options used, skipped-file examples, and file type summaries.",
+            "The report gives file counts and names the exclusions log. The log lists skipped paths and reasons. Skipped folders are listed once because their contents were not scanned.",
             "Very large jobs may be split into multiple spreadsheet parts so Excel can still open them."
           ]
         }

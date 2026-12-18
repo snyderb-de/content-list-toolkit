@@ -212,8 +212,8 @@ func runTUI(startDir string) {
 		depthInput:     depthInput,
 		settingsFocus:  focusFileName,
 		hashAlgorithm:  defaultHashAlgorithm(),
-		excludeHidden:  true,
-		excludeSystem:  true,
+		excludeHidden:  false,
+		excludeSystem:  false,
 		createXLSX:     true,
 		preserveZeros:  true,
 		deleteCSV:      true,
@@ -918,7 +918,7 @@ func (m *model) syncSettingsFocus() {
 func (m *model) isSettingsFocusVisible(focus int) bool {
 	if m.foldersOnly {
 		switch focus {
-		case focusExcludeExts, focusHashAlgorithm, focusSystem, focusXLSX, focusPreserveZeros, focusDeleteCSV:
+		case focusExcludeExts, focusHashAlgorithm, focusXLSX, focusPreserveZeros, focusDeleteCSV:
 			return false
 		}
 	} else {
@@ -1036,8 +1036,8 @@ func (m model) viewOutputForm() string {
 		lines = append(lines,
 			focusedLine(m.settingsFocus == focusExcludeExts, "Exclude extensions", m.excludeInput.View()),
 			focusedChoice(m.settingsFocus == focusHashAlgorithm, "Verification hash", m.hashAlgorithm.OptionLabel()),
-			focusedToggle(m.settingsFocus == focusHidden, "Exclude hidden files", m.excludeHidden),
-			focusedToggle(m.settingsFocus == focusSystem, "Exclude common system files", m.excludeSystem),
+			focusedToggle(m.settingsFocus == focusHidden, "Exclude dot-prefixed files and folders", m.excludeHidden),
+			focusedToggle(m.settingsFocus == focusSystem, "Exclude OS, temporary and lock files and OS folders", m.excludeSystem),
 			focusedToggle(m.settingsFocus == focusXLSX, "Create XLSX after scan", m.createXLSX),
 			focusedToggle(m.settingsFocus == focusPreserveZeros, "Preserve leading zeros in XLSX", m.preserveZeros && m.createXLSX),
 		)
@@ -1050,7 +1050,8 @@ func (m model) viewOutputForm() string {
 			depthLabel = fmt.Sprintf("%d level(s)", d)
 		}
 		lines = append(lines,
-			focusedToggle(m.settingsFocus == focusHidden, "Exclude hidden folders", m.excludeHidden),
+			focusedToggle(m.settingsFocus == focusHidden, "Exclude dot-prefixed folders", m.excludeHidden),
+			focusedToggle(m.settingsFocus == focusSystem, "Exclude OS folders", m.excludeSystem),
 			focusedLine(m.settingsFocus == focusFolderDepth, fmt.Sprintf("Max depth (%s)", depthLabel), m.depthInput.View()),
 		)
 	}
@@ -1178,22 +1179,29 @@ func (m model) viewConfirmOverwrite() string {
 		lipgloss.Left,
 		styleTitle("File Already Exists"),
 		"",
-		styleLabel("The first CSV output file already exists:"),
+		styleLabel("An output already exists for this scan (list, report or exclusions log). First CSV:"),
 		styleLabel(firstPartPath),
 		"",
-		styleHint("Press y to overwrite it, or n to go back and choose another name."),
+		styleHint("Press y to replace matching outputs, or n to choose another name."),
 	)
 	return styleFrame(body, m.width)
 }
 
 func (m model) viewDone() string {
+	title := "Scan Complete"
+	if m.done.errors > 0 {
+		title = "Scan incomplete - review the exclusions log"
+	} else if m.done.filtered > 0 {
+		title = "Scan complete with exclusions"
+	}
 	if m.done.foldersOnly {
 		body := lipgloss.JoinVertical(
 			lipgloss.Left,
-			styleTitle("Folder List Complete"),
+			styleTitle(title),
 			"",
 			styleStat("Output", m.done.outputPath),
 			styleStat("Report", valueOrDefault(m.done.reportPath, "not created")),
+			styleStat("Exclusions log", m.done.auditPath),
 			styleStat("Folders in CSV", formatUint(m.done.directories)),
 			styleStat("Folders skipped", formatUint(m.done.filtered)),
 			styleStat("Elapsed", m.done.elapsed.Round(time.Millisecond).String()),
@@ -1215,7 +1223,7 @@ func (m model) viewDone() string {
 
 	body := lipgloss.JoinVertical(
 		lipgloss.Left,
-		styleTitle("Scan Complete"),
+		styleTitle(title),
 		"",
 		styleStat("Output", m.done.outputPath),
 		styleStat("CSV files", fmt.Sprintf("%d", m.done.csvPartCount)),
@@ -1226,11 +1234,12 @@ func (m model) viewDone() string {
 		styleStat("XLSX parts", summarizeOutputParts(m.done.xlsxPaths)),
 		styleStat("Report", valueOrDefault(m.done.reportPath, "not created")),
 		styleStat("Files", formatUint(m.done.files)),
-		styleStat("Directories", formatUint(m.done.directories)),
+		styleStat("Exclusions log", m.done.auditPath),
+		styleStat("Subfolders", formatUint(m.done.directories)),
 		styleStat("Bytes", humanBytes(m.done.bytes)),
 		styleStat("Filtered out", formatUint(m.done.filtered)),
 		styleStat("Hidden filtered", formatUint(m.done.filteredHidden)),
-		styleStat("System filtered", formatUint(m.done.filteredSystem)),
+		styleStat("System filtered", formatUint(m.done.filteredOSNoise)),
 		styleStat("Extension filtered", formatUint(m.done.filteredExts)),
 		styleStat("Errors skipped", formatUint(m.done.errors)),
 		styleStat("Elapsed", m.done.elapsed.Round(time.Millisecond).String()),
@@ -1416,15 +1425,12 @@ func parseExcludedExtensions(input string) (map[string]struct{}, error) {
 	return result, nil
 }
 
-func shouldSkipFile(path, name string, options scanOptions) (string, bool) {
-	if isAlwaysExcludedFile(name) {
+func shouldSkipFile(name string, options scanOptions) (string, bool) {
+	if options.ExcludeSystem && isOSNoiseFile(name) {
 		return "os noise", true
 	}
-	if options.ExcludeHidden && hasHiddenComponent(path) {
+	if options.ExcludeHidden && isHiddenName(name) {
 		return "hidden path", true
-	}
-	if options.ExcludeSystem && isSystemFile(name) {
-		return "system file", true
 	}
 	if _, ok := options.ExcludedExts[normalizeExt(filepath.Ext(name))]; ok {
 		return "excluded extension", true
@@ -1432,10 +1438,8 @@ func shouldSkipFile(path, name string, options scanOptions) (string, bool) {
 	return "", false
 }
 
-// isAlwaysExcludedDir reports whether a directory should always be skipped
-// regardless of user settings. These are OS infrastructure directories that
-// are never archival content.
-func isAlwaysExcludedDir(name string) bool {
+// Applied only when the system filter is enabled.
+func isOSNoiseDir(name string) bool {
 	switch strings.ToLower(name) {
 	case "$recycle.bin",
 		"system volume information",
@@ -1449,10 +1453,8 @@ func isAlwaysExcludedDir(name string) bool {
 	return false
 }
 
-// isAlwaysExcludedFile reports whether a file should always be skipped
-// regardless of user settings. Covers OS noise: temp files, thumbnails,
-// Windows swap files, macOS resource forks, Office/LibreOffice lock files.
-func isAlwaysExcludedFile(name string) bool {
+// Filename patterns are heuristics, not evidence of archival value.
+func isOSNoiseFile(name string) bool {
 	lower := strings.ToLower(name)
 	switch lower {
 	case "pagefile.sys", "hiberfil.sys", "swapfile.sys",
@@ -1470,26 +1472,8 @@ func isAlwaysExcludedFile(name string) bool {
 	return false
 }
 
-func hasHiddenComponent(path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
-		if isHiddenName(part) {
-			return true
-		}
-	}
-	return false
-}
-
 func isHiddenName(name string) bool {
 	return strings.HasPrefix(name, ".") && name != "." && name != ".."
-}
-
-func isSystemFile(name string) bool {
-	switch strings.ToLower(name) {
-	case ".ds_store", "thumbs.db", "desktop.ini", "ehthumbs.db":
-		return true
-	default:
-		return false
-	}
 }
 
 func normalizeExt(ext string) string {

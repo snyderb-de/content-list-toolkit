@@ -107,7 +107,7 @@ App struct bound to Wails runtime. All scan logic delegates to existing `core.go
 - ⬜ App icon (build/darwin/icon.icns)
 
 ### Phase 6 — Clone Compare Engine (two-pass + verdict) ✅
-- ✅ Hardcoded OS noise exclusions (Windows + macOS) — `isAlwaysExcludedDir/File` in `main.go`, `OS_NOISE_*` in Python
+- Content List uses opt-in system filters and writes an exclusions log. Clone comparison retains its own filtering policy.
 - ✅ Two-pass compare engine — Pass 1 sorted merge, Pass 2 hash cross-reference for moved/renamed/duplicate detection
 - ✅ Verdict system — `Exact Clone` / `Content Clone` / `Not a Clone`
 - ✅ Updated diff CSV — 11 columns, split path columns, new diff types

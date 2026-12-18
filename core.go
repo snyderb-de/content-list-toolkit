@@ -28,41 +28,44 @@ type summaryEntry struct {
 }
 
 type scanDoneMsg struct {
-	files           uint64
-	directories     uint64
-	bytes           uint64
-	errors          uint64
-	filtered        uint64
-	sourceName      string
-	sourceDir       string
-	outputPath      string
-	outputPaths     []string
-	xlsxPath        string
-	xlsxPaths       []string
-	reportPath      string
-	elapsed         time.Duration
-	topByCount      []summaryEntry
-	topBySize       []summaryEntry
-	hashWorkers     int
-	hashAlgorithm   hashAlgorithm
-	excludeHidden   bool
-	excludeSystem   bool
-	createXLSX      bool
-	preserveZeros   bool
-	deleteCSV       bool
-	csvDeleted      bool
-	maxRowsPerCSV   uint64
-	csvPartCount    int
-	xlsxPartCount   int
-	filteredHidden  uint64
-	filteredSystem  uint64
-	filteredExts    uint64
-	filteredOSNoise uint64
-	filteredSamples []string
-	firstCSVItem    string
-	lastCSVItem     string
-	foldersOnly     bool
-	agencyTemplate  bool
+	audit              auditTotals
+	auditPath          string
+	folderDepth        int
+	excludedExtensions string
+	files              uint64
+	directories        uint64
+	bytes              uint64
+	errors             uint64
+	filtered           uint64
+	sourceName         string
+	sourceDir          string
+	outputPath         string
+	outputPaths        []string
+	xlsxPath           string
+	xlsxPaths          []string
+	reportPath         string
+	elapsed            time.Duration
+	topByCount         []summaryEntry
+	topBySize          []summaryEntry
+	hashWorkers        int
+	hashAlgorithm      hashAlgorithm
+	excludeHidden      bool
+	excludeSystem      bool
+	createXLSX         bool
+	preserveZeros      bool
+	deleteCSV          bool
+	csvDeleted         bool
+	maxRowsPerCSV      uint64
+	csvPartCount       int
+	xlsxPartCount      int
+	filteredHidden     uint64
+	filteredExts       uint64
+	filteredOSNoise    uint64
+	filteredSamples    []string
+	firstCSVItem       string
+	lastCSVItem        string
+	foldersOnly        bool
+	agencyTemplate     bool
 }
 
 type agencyTemplateFields struct {
@@ -90,6 +93,7 @@ type agencyTemplateFields struct {
 }
 
 type scanOptions struct {
+	audit             *scanAudit
 	skipOutput        func(string, fs.DirEntry) bool
 	additionalOutputs []string
 	exactOutputs      []string
@@ -199,7 +203,7 @@ func countScanTargets(ctx context.Context, sourceDir string, options scanOptions
 			return nil
 		}
 		if d.IsDir() {
-			if path != sourceDir && isAlwaysExcludedDir(d.Name()) {
+			if path != sourceDir && options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			if path != sourceDir && options.ExcludeHidden && isHiddenName(d.Name()) {
@@ -213,7 +217,9 @@ func countScanTargets(ctx context.Context, sourceDir string, options scanOptions
 				})
 				return filepath.SkipDir
 			}
-			totals.directories++
+			if path != sourceDir {
+				totals.directories++
+			}
 			setProgress(globalProgress{
 				phase:          progressPhaseCounting,
 				files:          totals.files,
@@ -225,7 +231,7 @@ func countScanTargets(ctx context.Context, sourceDir string, options scanOptions
 			return nil
 		}
 
-		if _, skipped := shouldSkipFile(path, d.Name(), options); skipped {
+		if _, skipped := shouldSkipFile(d.Name(), options); skipped {
 			return nil
 		}
 
@@ -544,9 +550,33 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	if err != nil {
 		return scanDoneMsg{}, err
 	}
-	done, err := scanToStage(ctx, source, filepath.Join(stage, filepath.Base(outputPath)), options)
+	auditPath := scanAuditPath(outputPath)
+	options.audit, err = newScanAudit(source, filepath.Join(stage, filepath.Base(auditPath)))
 	if err != nil {
 		return scanDoneMsg{}, err
+	}
+	done, err := scanToStage(ctx, source, filepath.Join(stage, filepath.Base(outputPath)), options)
+	closeErr := options.audit.close()
+	if err != nil {
+		return scanDoneMsg{}, err
+	}
+	if closeErr != nil {
+		return scanDoneMsg{}, fmt.Errorf("write exclusions log: %w", closeErr)
+	}
+	done.auditPath = auditPath
+	done.folderDepth = options.FolderDepth
+	extensions := make([]string, 0, len(options.ExcludedExts))
+	for ext := range options.ExcludedExts {
+		extensions = append(extensions, ext)
+	}
+	slices.Sort(extensions)
+	done.excludedExtensions = strings.Join(extensions, ", ")
+	done.audit = options.audit.totals
+	if done.filtered != done.audit.omitted+done.audit.pruned || done.errors != done.audit.failed+done.audit.walkErrors {
+		return scanDoneMsg{}, fmt.Errorf("exclusion totals do not match the audit log")
+	}
+	if !done.foldersOnly && done.audit.discovered != done.files+done.audit.omitted+done.audit.failed {
+		return scanDoneMsg{}, fmt.Errorf("file counts do not reconcile; scan outputs were not published")
 	}
 	done.sourceName = folderDisplayName(sourceDir)
 	finalPath := func(path string) string {
@@ -558,7 +588,7 @@ func runScanWithContext(parent context.Context, sourceDir, outputPath string, op
 	done.outputPath = finalPath(done.outputPath)
 	done.xlsxPath = finalPath(done.xlsxPath)
 	done.reportPath = finalPath(done.reportPath)
-	var destinations []string
+	destinations := []string{auditPath}
 	for i, path := range done.outputPaths {
 		done.outputPaths[i] = finalPath(path)
 		if !done.csvDeleted {
@@ -649,7 +679,6 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 	typeTotals := make(map[string]summaryEntry)
 	pending := make(map[uint64]scanResult)
 	filteredHidden := uint64(0)
-	filteredSystem := uint64(0)
 	filteredExts := uint64(0)
 	filteredOSNoise := uint64(0)
 	filteredSamples := make([]string, 0, 8)
@@ -695,29 +724,35 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 			}
 			if walkErr != nil {
 				stats.errors.Add(1)
+				options.audit.record(path, "Traversal error", auditError(walkErr))
 				if path == sourceDir {
 					return walkErr
 				}
 				return nil
 			}
 
+			if !d.IsDir() {
+				options.audit.totals.discovered++
+			}
 			if options.skipOutput != nil && options.skipOutput(path, d) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
+				stats.filtered.Add(1)
+				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "reserved scan output"))
 				return nil
 			}
 			if d.IsDir() {
-				if path != sourceDir && isAlwaysExcludedDir(d.Name()) {
+				if path != sourceDir && options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 					stats.filtered.Add(1)
 					filteredOSNoise++
-					filteredSamples = appendFilteredSample(filteredSamples, fmt.Sprintf("%s -> os noise directory", filepath.ToSlash(path)))
+					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "os noise directory"))
 					return filepath.SkipDir
 				}
 				if path != sourceDir && options.ExcludeHidden && isHiddenName(d.Name()) {
 					stats.filtered.Add(1)
 					filteredHidden++
-					filteredSamples = appendFilteredSample(filteredSamples, fmt.Sprintf("%s -> hidden directory", filepath.ToSlash(path)))
+					filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "hidden directory"))
 					setProgress(globalProgress{
 						phase:            progressPhaseScanning,
 						files:            stats.files.Load(),
@@ -733,7 +768,9 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 					})
 					return filepath.SkipDir
 				}
-				stats.directories.Add(1)
+				if path != sourceDir {
+					stats.directories.Add(1)
+				}
 				setProgress(globalProgress{
 					phase:            progressPhaseScanning,
 					files:            stats.files.Load(),
@@ -750,19 +787,17 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 				return nil
 			}
 
-			if reason, skipped := shouldSkipFile(path, d.Name(), options); skipped {
+			if reason, skipped := shouldSkipFile(d.Name(), options); skipped {
 				stats.filtered.Add(1)
 				switch reason {
 				case "hidden path":
 					filteredHidden++
-				case "system file":
-					filteredSystem++
 				case "excluded extension":
 					filteredExts++
 				case "os noise":
 					filteredOSNoise++
 				}
-				filteredSamples = appendFilteredSample(filteredSamples, fmt.Sprintf("%s -> %s", filepath.ToSlash(path), reason))
+				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", exclusionDetail(d.Name(), reason)))
 				setProgress(globalProgress{
 					phase:            progressPhaseScanning,
 					files:            stats.files.Load(),
@@ -782,9 +817,12 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 			info, err := d.Info()
 			if err != nil {
 				stats.errors.Add(1)
+				options.audit.record(path, "File error", auditError(err))
 				return nil
 			}
 			if !info.Mode().IsRegular() {
+				stats.filtered.Add(1)
+				filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped file", "link or non-regular file"))
 				return nil
 			}
 			createdAt, createdAvailable := fileCreationTime(info)
@@ -793,6 +831,7 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 			relative, err := filepath.Rel(sourceDir, path)
 			if err != nil {
 				stats.errors.Add(1)
+				options.audit.record(path, "File error", auditError(err))
 				return nil
 			}
 
@@ -839,6 +878,7 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 					continue
 				}
 				stats.errors.Add(1)
+				options.audit.record(ready.work.path, "File error", auditError(ready.err))
 				setProgress(globalProgress{
 					phase:            progressPhaseScanning,
 					files:            stats.files.Load(),
@@ -871,6 +911,8 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 			}
 			if err := reportWriter.WriteRow(row); err != nil {
 				cancel()
+				// Wait for the walker before the stage and audit writer are closed.
+				<-walkErrCh
 				return scanDoneMsg{}, err
 			}
 
@@ -1001,7 +1043,6 @@ func scanToStage(parent context.Context, sourceDir, outputPath string, options s
 		csvPartCount:    len(csvPaths),
 		xlsxPartCount:   len(xlsxPaths),
 		filteredHidden:  filteredHidden,
-		filteredSystem:  filteredSystem,
 		filteredExts:    filteredExts,
 		filteredOSNoise: filteredOSNoise,
 		filteredSamples: filteredSamples,
@@ -1065,7 +1106,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		if !d.IsDir() || path == sourceDir {
 			return nil
 		}
-		if isAlwaysExcludedDir(d.Name()) {
+		if options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 			return filepath.SkipDir
 		}
 		if options.ExcludeHidden && isHiddenName(d.Name()) {
@@ -1137,6 +1178,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		}
 		if walkErr != nil {
 			scanErrors++
+			options.audit.record(path, "Traversal error", auditError(walkErr))
 			if path == sourceDir {
 				return walkErr
 			}
@@ -1151,25 +1193,29 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		if !d.IsDir() || path == sourceDir {
 			return nil
 		}
-		if isAlwaysExcludedDir(d.Name()) {
+		if options.ExcludeSystem && isOSNoiseDir(d.Name()) {
 			filteredCount++
 			filteredOSNoise++
-			filteredSamples = appendFilteredSample(filteredSamples, fmt.Sprintf("%s -> os noise directory", filepath.ToSlash(path)))
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "os noise directory"))
 			return filepath.SkipDir
 		}
 		if options.ExcludeHidden && isHiddenName(d.Name()) {
 			filteredCount++
 			filteredHidden++
-			filteredSamples = appendFilteredSample(filteredSamples, fmt.Sprintf("%s -> hidden directory", filepath.ToSlash(path)))
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "hidden directory"))
 			return filepath.SkipDir
 		}
 		relative, relErr := filepath.Rel(sourceDir, path)
 		if relErr != nil {
+			scanErrors++
+			options.audit.record(path, "Traversal error", auditError(relErr))
 			return nil
 		}
 		relSlash := filepath.ToSlash(relative)
 		depth := folderRelDepth(relSlash)
 		if options.FolderDepth > 0 && depth > options.FolderDepth {
+			filteredCount++
+			filteredSamples = appendFilteredSample(filteredSamples, options.audit.record(path, "Skipped folder", "depth limit"))
 			return filepath.SkipDir
 		}
 		if err := csvWriter.Write(spreadsheetSafeRow([]string{relSlash})); err != nil {
@@ -1191,6 +1237,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 			phaseStartedAt:   scanStartedAt,
 		})
 		if options.FolderDepth > 0 && depth == options.FolderDepth {
+			options.audit.record(path, "Depth boundary", "folder included; descendants outside requested depth")
 			return filepath.SkipDir
 		}
 		return nil
@@ -1233,6 +1280,7 @@ func runFolderOnlyScanWithContext(parent context.Context, sourceDir, outputPath 
 		elapsed:         time.Since(startedAt),
 		hashAlgorithm:   hashAlgorithmOff,
 		foldersOnly:     true,
+		excludeSystem:   options.ExcludeSystem,
 		excludeHidden:   options.ExcludeHidden,
 		maxRowsPerCSV:   maxRowsPerCSV,
 		csvPartCount:    1,
@@ -1267,7 +1315,7 @@ func buildScanReport(done scanDoneMsg) string {
 			fmt.Sprintf("Last folder in CSV: %s", valueOrDefault(done.lastCSVItem, "none")),
 			fmt.Sprintf("Finished in: %s", done.elapsed.Round(time.Millisecond)),
 		}
-		return strings.Join(lines, "\n") + "\n"
+		return strings.Join(append(lines, done.auditLines()...), "\n") + "\n"
 	}
 	lines := []string{
 		"Content List Report",
@@ -1294,6 +1342,8 @@ func buildScanReport(done scanDoneMsg) string {
 		fmt.Sprintf("Finished in: %s", done.elapsed.Round(time.Millisecond)),
 		"",
 	}
+	lines = append(lines, done.auditLines()...)
+	lines = append(lines, "")
 	lines = append(lines, renderReportSummaryLines("Top extensions by file count", done.topByCount, func(entry summaryEntry) string {
 		return fmt.Sprintf("%s files, %s", formatUint(entry.Count), humanBytes(entry.Bytes))
 	})...)

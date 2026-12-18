@@ -51,6 +51,9 @@ func TestSaveSettingsDoesNotPersistAgencyFieldValues(t *testing.T) {
 	})
 
 	defaults := app.GetScanDefaults()
+	if !defaults.ExcludeSystem || !defaults.ExcludeHidden {
+		t.Fatal("explicit scan filters must persist")
+	}
 	if !defaults.AgencyTemplate {
 		t.Fatalf("expected agency template mode preference to persist")
 	}
@@ -124,6 +127,9 @@ func TestGetScanDefaultsIgnoresLegacySavedAgencyFieldValues(t *testing.T) {
 	defaults := app.GetScanDefaults()
 	if !defaults.AgencyTemplate {
 		t.Fatalf("expected agency template mode preference to persist")
+	}
+	if defaults.ExcludeSystem || defaults.ExcludeHidden {
+		t.Fatal("legacy automatic filters must not hide files")
 	}
 	if defaults.HashAlgorithm != "sha1" {
 		t.Fatalf("expected non-agency setting to persist, got %q", defaults.HashAlgorithm)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckOutputExists, GetScanDefaults, OpenPath, RevealPath, SaveSettings, StartScan, CancelScan, ValidateScanPaths } from '../../wailsjs/go/main/App'
 import { main } from '../../wailsjs/go/models'
@@ -48,7 +48,7 @@ const freshAgencyFields = (): AgencyTemplateFields => ({ ...DEFAULT_AGENCY_FIELD
 const DEFAULT_OPTS: ScanOptions = {
   sourceDir: '', outputDir: '', outputFile: '',
   hashAlgorithm: 'blake3',
-  excludeHidden: true, excludeSystem: true,
+  excludeHidden: false, excludeSystem: false,
   createXLSX: true, preserveZeros: true, deleteCSV: true,
   excludedExts: '',
   foldersOnly: false,
@@ -105,6 +105,7 @@ function agencyCodeError(fields: AgencyTemplateFields) {
 }
 
 export default function ContentList() {
+  const filtersEdited = useRef(false)
   const [opts, setOpts]       = useState<ScanOptions>(DEFAULT_OPTS)
   const [phase, setPhase]     = useState<Phase>('idle')
   const [progress, setProgress] = useState<ScanProgressPayload | null>(null)
@@ -136,6 +137,10 @@ export default function ContentList() {
       .then(d => setOpts(o => ({
         ...o,
         ...d,
+        ...(filtersEdited.current ? {
+          excludeHidden: o.excludeHidden, excludeSystem: o.excludeSystem,
+          excludedExts: o.excludedExts, foldersOnly: o.foldersOnly, folderDepth: o.folderDepth,
+        } : {}),
         // Defaults arrive asynchronously and can land after a folder has
         // already been chosen. Spreading them wholesale would reset sourceDir
         // to the startup directory and blank the generated output filename —
@@ -156,8 +161,10 @@ export default function ContentList() {
     }
   }, [])
 
-  const set = (key: keyof ScanOptions, value: any) =>
+  const set = (key: keyof ScanOptions, value: any) => {
+    if (['excludeHidden', 'excludeSystem', 'excludedExts', 'foldersOnly', 'folderDepth'].includes(key)) filtersEdited.current = true
     setOpts(o => ({ ...o, [key]: value }))
+  }
 
   const setAgency = (key: keyof AgencyTemplateFields, value: string) =>
     setOpts(o => ({ ...o, agencyFields: { ...DEFAULT_AGENCY_FIELDS, ...o.agencyFields, [key]: value } }))
@@ -222,7 +229,7 @@ export default function ContentList() {
         </div>
         <div className="card">
           <p className="info-text" style={{ marginBottom: 16 }}>
-            A scan output file already exists at the chosen location. Overwrite it?
+            A list, report or exclusions log already exists here. Replace matching outputs?
           </p>
           <div className="result-actions">
             <button className="btn btn-danger" onClick={doScan}>Overwrite</button>
@@ -314,8 +321,17 @@ export default function ContentList() {
                 />
               </div>
             )}
-            <Toggle label="Exclude hidden files"        checked={opts.excludeHidden} onChange={v => set('excludeHidden', v)} />
-            <Toggle label="Exclude common system files" checked={opts.excludeSystem} onChange={v => set('excludeSystem', v)} disabled={opts.foldersOnly} />
+            <p className="field-label" role="status">
+              {opts.excludeHidden || opts.excludeSystem || (!opts.foldersOnly && opts.excludedExts.trim())
+                ? 'Filters are active. Skipped folders are not searched.'
+                : opts.foldersOnly ? 'Folder filters are off.' : 'All regular files are included. Scan outputs and links are omitted.'}
+            </p>
+            <button type="button" className="btn btn-outline" onClick={() => {
+              filtersEdited.current = true
+              setOpts(o => ({ ...o, excludeHidden: false, excludeSystem: false, excludedExts: '', foldersOnly: false, folderDepth: 0 }))
+            }}>Include all files</button>
+            <Toggle label={opts.foldersOnly ? "Exclude dot-prefixed folders" : "Exclude dot-prefixed files and folders"}        checked={opts.excludeHidden} onChange={v => set('excludeHidden', v)} />
+            <Toggle label={opts.foldersOnly ? "Exclude OS folders" : "Exclude OS folders, system files, temporary files and lock files"} checked={opts.excludeSystem} onChange={v => set('excludeSystem', v)} />
             <Toggle label="Create XLSX after scan"      checked={opts.createXLSX}   disabled={opts.foldersOnly} onChange={v => {
               set('createXLSX', v)
               if (!v) { set('preserveZeros', false); set('deleteCSV', false) }
@@ -499,7 +515,7 @@ export default function ContentList() {
               </div>
             </div>
             <div className="stat-block">
-              <div className="stat-block-label">Directories</div>
+              <div className="stat-block-label">Subfolders</div>
               <div className="stat-block-value">{fmtNum(progress?.directories ?? 0)}</div>
             </div>
             <div className="stat-block">
@@ -546,12 +562,15 @@ export default function ContentList() {
   return (
     <div>
       <div className="screen-header">
-        <h2 className="screen-title">Scan Complete</h2>
-        <p className="screen-subtitle success-text">
+        <h2 className="screen-title">{result.errors ? 'Scan incomplete — review errors' : result.filtered ? 'Scan complete with exclusions' : 'Scan complete'}</h2>
+        <p className={result.errors ? "screen-subtitle danger-text" : "screen-subtitle success-text"}>
           {fmtNum(result.files)} files · {fmtBytes(result.bytes)} · {fmtSecs(result.elapsedSecs)}
         </p>
       </div>
 
+      {!result.foldersOnly && <p>{fmtNum(result.encountered)} files encountered · {fmtNum(result.files)} included · {fmtNum(result.skippedFiles)} skipped · {fmtNum(result.failedFiles)} failed</p>}
+      {result.skippedFolders > 0 && <p>{fmtNum(result.skippedFolders)} folders skipped. Their contents are outside these totals.</p>}
+      {result.errors > 0 && <p role="alert" className="danger-text">Review the exclusions log before relying on this inventory.</p>}
       {/* Summary stats */}
       <div className="card">
         <p className="card-title">Summary</p>
@@ -561,7 +580,7 @@ export default function ContentList() {
             <div className="stat-block-value success-text">{fmtNum(result.files)}</div>
           </div>
           <div className="stat-block">
-            <div className="stat-block-label">Directories</div>
+            <div className="stat-block-label">Subfolders</div>
             <div className="stat-block-value">{fmtNum(result.directories)}</div>
           </div>
           <div className="stat-block">
@@ -601,6 +620,7 @@ export default function ContentList() {
           }}>Open Output Folder</button>
           {result.xlsxPath && <button className="btn btn-outline" onClick={() => OpenPath(result.xlsxPath)}>Open XLSX</button>}
           {result.reportPath && <button className="btn btn-outline" onClick={() => OpenPath(result.reportPath)}>Open Report</button>}
+          {result.auditPath && <button className="btn btn-outline" onClick={() => OpenPath(result.auditPath)}>Open Exclusions Log</button>}
           <button className="btn btn-ghost" onClick={() => reset(true)}>New Scan</button>
         </div>
       </div>
@@ -650,7 +670,7 @@ export default function ContentList() {
       {/* Filtered samples */}
       {result.filteredSamples?.length > 0 && (
         <div className="card">
-          <p className="card-title">Filtered Samples</p>
+          <p className="card-title">Exclusion preview (first 8)</p>
           {result.filteredSamples.map((s, i) => (
             <div key={i} className="current-file" style={{ marginBottom: 4 }}>{s}</div>
           ))}

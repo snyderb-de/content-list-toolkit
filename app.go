@@ -111,8 +111,8 @@ func (a *App) GetScanDefaults() ScanOptions {
 		SourceDir:     a.startDir,
 		OutputDir:     filepath.Dir(a.startDir),
 		HashAlgorithm: string(defaultHashAlgorithm()),
-		ExcludeHidden: true,
-		ExcludeSystem: true,
+		ExcludeHidden: false,
+		ExcludeSystem: false,
 		CreateXLSX:    true,
 		PreserveZeros: true,
 		DeleteCSV:     true,
@@ -126,8 +126,11 @@ func (a *App) GetScanDefaults() ScanOptions {
 	if saved.HashAlgorithm != "" {
 		defaults.HashAlgorithm = saved.HashAlgorithm
 	}
-	defaults.ExcludeHidden = saved.ExcludeHidden
-	defaults.ExcludeSystem = saved.ExcludeSystem
+	// Older releases enabled both filters automatically.
+	if saved.FiltersChosen {
+		defaults.ExcludeHidden = saved.ExcludeHidden
+		defaults.ExcludeSystem = saved.ExcludeSystem
+	}
 	defaults.CreateXLSX = saved.CreateXLSX
 	defaults.PreserveZeros = saved.PreserveZeros
 	defaults.DeleteCSV = saved.DeleteCSV
@@ -150,6 +153,7 @@ func defaultAgencyTemplateFields() AgencyTemplateFields {
 
 func (a *App) SaveSettings(opts ScanOptions) {
 	s := AppSettings{
+		FiltersChosen:  true,
 		HashAlgorithm:  opts.HashAlgorithm,
 		ExcludeHidden:  opts.ExcludeHidden,
 		ExcludeSystem:  opts.ExcludeSystem,
@@ -330,7 +334,12 @@ func (a *App) StartScan(opts ScanOptions) error {
 			Errors:          done.errors,
 			Filtered:        done.filtered,
 			FilteredHidden:  done.filteredHidden,
-			FilteredSystem:  done.filteredSystem,
+			FilteredSystem:  done.filteredOSNoise,
+			AuditPath:       done.auditPath,
+			Encountered:     done.audit.discovered,
+			SkippedFiles:    done.audit.omitted,
+			FailedFiles:     done.audit.failed,
+			SkippedFolders:  done.audit.pruned,
 			FilteredExts:    done.filteredExts,
 			FilteredOSNoise: done.filteredOSNoise,
 			SourceName:      done.sourceName,

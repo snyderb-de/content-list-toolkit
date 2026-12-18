@@ -50,6 +50,7 @@ type AgencyTemplateFields struct {
 }
 
 type AppSettings struct {
+	FiltersChosen  bool                 `json:"filtersChosen"`
 	HashAlgorithm  string               `json:"hashAlgorithm"`
 	ExcludeHidden  bool                 `json:"excludeHidden"`
 	ExcludeSystem  bool                 `json:"excludeSystem"`
@@ -77,8 +78,8 @@ type AppSettings struct {
 func defaultAppSettings() AppSettings {
 	return AppSettings{
 		HashAlgorithm: string(defaultHashAlgorithm()),
-		ExcludeHidden: true,
-		ExcludeSystem: true,
+		ExcludeHidden: false,
+		ExcludeSystem: false,
 		CreateXLSX:    true,
 		PreserveZeros: true,
 		DeleteCSV:     true,
@@ -121,6 +122,11 @@ type ScanProgressPayload struct {
 }
 
 type ScanDonePayload struct {
+	SkippedFolders  uint64         `json:"skippedFolders"`
+	FailedFiles     uint64         `json:"failedFiles"`
+	SkippedFiles    uint64         `json:"skippedFiles"`
+	Encountered     uint64         `json:"encountered"`
+	AuditPath       string         `json:"auditPath"`
 	Files           uint64         `json:"files"`
 	Directories     uint64         `json:"directories"`
 	Bytes           uint64         `json:"bytes"`
